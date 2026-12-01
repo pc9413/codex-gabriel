@@ -1,75 +1,79 @@
-# Codex GABRIEL 验证记录
+# Codex GABRIEL validation record
 
-以下记录来自独立发布前的两次验证。2026 年 12 月使用一条合成评论，7 月使用原开发环境中的研究数据。旧版标签、子模块和历史运行目录均指当时的原开发工作区。12 月验证使用的合成输入现收录在本仓库。[合成样例](examples/reviews.csv)
+**English** · [简体中文](VALIDATION.zh-CN.md)
 
-## 2026-12-01 · GPT-6.2-Astra 合成评论验证
+Two rounds of testing preceded the standalone release. The December run used one synthetic English review, which is included here. The July runs used research data in the original development workspace. The historical Git tags, submodule and run directories below refer to that workspace. [Synthetic review](examples/reviews.csv)
 
-使用固定的 GABRIEL 1.1.9 依赖和一条合成英文评论，以 ChatGPT 登录桌面应用自带的 Codex CLI `0.171.0-alpha.13.2`。通过 `--codex-bin` 选定该 CLI，三个批次都显式传入 `--model gpt-6.2-astra`。`rate`、`classify`、`extract` 各在第一次尝试时成功，最终 CSV 为 1 行 × 27 列，保留输入 ID。该样例验证调用链，样本规模不足以评估模型标注质量。
+## 2026-12-01 · Synthetic review with GPT-6.2-Astra
 
-同机 PATH 中的 Homebrew CLI `0.149.1` 通过了 `doctor`，但在首次模型请求时返回 `model_not_in_accessible_catalog`。桌面 CLI 的调用示例见[运行说明](README.md)。此次合并复核中，运行器的 28 项离线测试全部通过。
+The runner used the pinned GABRIEL 1.1.9 dependency and the desktop app’s Codex CLI `0.171.0-alpha.13.2`, signed in with ChatGPT. The operator selected that CLI with `--codex-bin` and passed `--model gpt-6.2-astra` to each batch. All three tasks (`rate`, `classify` and `extract`) succeeded on the first attempt. The final CSV contained one row and 27 columns and preserved the input ID. This single review tested the end-to-end workflow. Assessing annotation quality would require a larger sample.
 
-## 2026-07-15 · 原开发仓库验证
+On the same machine, the Homebrew CLI `0.149.1` on `PATH` passed `doctor`. Its first model request returned `model_not_in_accessible_catalog`. All 28 offline runner tests passed during this validation. [Run the example with the desktop CLI](README.md)
 
-结论：**通过**。本目录可在不修改旧版的前提下，使用官方 GABRIEL 1.1.9，通过 ChatGPT 登录的 Codex 完成现有 OTC 项目的 `rate`、`classify`、`extract` 三类任务；验证过程中未提供或使用 OpenAI 开发者 API Key。
+## 2026-07-15 · Validation in the original development workspace
 
-## 版本与隔离
+The runner completed `rate`, `classify` and `extract` on over-the-counter (OTC) hearing aid reviews using official GABRIEL 1.1.9 and a ChatGPT login for Codex. The run used no OpenAI developer API key.
 
-- 旧版 Git 基线：commit `7b66f886f662ec8d68b06645dde6ebd254cd480f`，tag `legacy-working-v1.1.8`。
-- 旧版 GABRIEL 子模块仍固定在 `559be86498ad61f7ea822fdb0ea80cfde1bd88c6`（v1.1.8）。
-- 新版 GABRIEL：发行版与源码版本均为 `1.1.9`。
-- 新版官方源码提交：`56b42e084d0599fcb7c7739b668d0f9f89877b0b`。
-- 新版使用独立 `.venv`、独立源码目录和独立输出目录。
-- 对旧版所有已跟踪脚本、notebook、子模块指针做了逐文件差异检查，结果为零差异；根目录只增加 Git 忽略规则，不改变旧版运行逻辑。
+### Versions and environment
 
-## Codex 与无开发者 API 证据
+- The previous working baseline was commit `7b66f886f662ec8d68b06645dde6ebd254cd480f`, tagged `legacy-working-v1.1.8`. Its GABRIEL submodule was pinned to `559be86498ad61f7ea822fdb0ea80cfde1bd88c6` (v1.1.8).
+- Both the new distribution and the installed source reported version `1.1.9`. The official source commit was `56b42e084d0599fcb7c7739b668d0f9f89877b0b`.
+- The new runner used its own `.venv`, source directory and output directory. A file-by-file comparison confirmed that all tracked scripts, notebooks and submodule references from the previous version matched the baseline. The only change at the repository root was an update to Git ignore rules.
 
-- Codex CLI：`codex-cli 0.144.1`。
-- 登录方式：`ChatGPT`；`doctor` 会拒绝 API-key 登录状态。
-- 验证模型：`gpt-5.6-luna`，由命令行显式指定，并在每个 `codex exec` 调用中显式传入。
-- 每次运行 GABRIEL 和每个 Codex 子进程时，均移除 OpenAI API Key、Base URL、组织和项目环境变量。
-- 适配器源码静态检查确认没有导入 OpenAI SDK，也没有直接 API 主机名。
-- 说明：Codex 仍通过 ChatGPT/Codex 登录态联网推理；“不用 API”特指不走 OpenAI 开发者 API 和开发者 API Key/账单链路。
+### Codex authentication and model requests
 
-## 自动测试
+- The run used `codex-cli 0.144.1` with a `ChatGPT` login. The runner’s `doctor` command rejects API-key authentication.
+- The operator explicitly selected `gpt-5.6-luna` on the command line. The runner passed that model name to each `codex exec` invocation.
+- The runner removed OpenAI API key, base URL, organization and project environment variables before running GABRIEL and starting each Codex subprocess. Static inspection of the adapter found no OpenAI SDK imports or direct API hostnames.
+- Inference took place online through the signed-in Codex account. This workflow used the account’s Codex allowance without a developer API key or developer API billing.
 
-`unittest` 共 **28 项，28 项通过**。覆盖：
+### Automated tests
 
-- 模型解析、显式传参和模型变更导致缓存失效；
-- ChatGPT 登录限制及 API 环境隔离；
-- 官方 GABRIEL 1.1.9 三任务集成；
-- 分块、并发、限次重试及子进程取消；
-- 输出 schema、ID 完整性和 JSON 校验；
-- 缓存 key、元数据类型、模型/Codex 身份及回复 SHA-256 校验；
-- 损坏检查点自动重算；
-- 同指纹进程互斥、最终 CSV 原子写入；
-- 续跑失败时保留仍通过 SHA-256 核验的上次成功结果。
+All **28 `unittest` tests passed**. They covered the following behavior.
 
-## 真实 10 行验证
+- Model selection, explicit model arguments and cache invalidation when the model changes
+- ChatGPT login checks and isolation of API environment variables
+- Integration with the three supported GABRIEL 1.1.9 tasks
+- Batching, concurrency, bounded retries and subprocess cancellation
+- Output schema, ID integrity and JSON validation
+- Validation of cache keys, metadata types, model and Codex identity, and response SHA-256 checksums
+- Recomputing corrupt checkpoints
+- Locking concurrent runs with the same fingerprint and writing the final CSV atomically
+- Preserving a previous successful result after a failed resume when its SHA-256 checksum still matches
 
-- 运行目录：`final_validation_outputs/first10/run_ee2bd23f11d9aefa/`
-- 运行指纹：`ee2bd23f11d9aefa58d78458a38b93e8f50dfbfb8a07e1537a78851f46340ad1`
-- 适配器源码 SHA-256：`0de760a43530484f7297f26385bf9b62d6760699ef79f1002aea547f8dc8ed4b`
-- 结果：10 行 × 27 列，10 个唯一 ID，无重复；三个任务均完成。
-- 结果 SHA-256：`15559c135b790a4a0f77623cdb528687ee5a4af09b7a72dece018141f489991c`
-- 同规格续跑耗时约 2.3 秒，三个批次均 `cache_hits=1`；回复文件哈希均与元数据绑定。
+### Live run on 10 rows
 
-## 真实 100 行验证与旧版对照
+All three tasks completed. The result contained 10 rows, 27 columns and 10 unique IDs. Resuming with the same settings took about 2.3 seconds. Each of the three batches recorded `cache_hits=1`, and each response file’s checksum matched its metadata.
 
-- 运行目录：`final_validation_outputs/first100/run_1b808002340f9b57/`
-- 运行指纹：`1b808002340f9b575e1e4f7718ed19c9d55a913d81baa7c1a892ac4ffb7f7959`
-- 结果：100 行 × 27 列；与旧版 first-100 的列名、列顺序、ID 顺序、原文和原始星级完全一致。
-- 结果 SHA-256：`58969fd38424a92fd770035cc105c9f929d31216cf40ea1d96604836c11dde2b`
-- 共 30 个真实 Codex 批次、30 个不同 Codex thread；29 个首试成功，1 个在第二次尝试成功，验证了自动重试。
-- 8 个评分字段的所有非空值均位于 0–100；与旧版两边均非空数据的平均绝对差为 3.01–6.91 分。
-- 10 个分类字段均为合法布尔值；逐字段与旧版的一致率为 91%–100%。
-- 四个受枚举约束的抽取字段全部合法；六个抽取/实体字段与旧版的一致率为 78%–100%。
-- 新旧模型结果不要求逐值相同；上述差异符合升级模型和非确定性推理的预期，未发现结构、值域、ID 对齐或解析错误。
-- 同规格续跑约 3.0 秒，30 个检查点全部 `cache_hits=1`、全部通过回复 SHA-256 校验，结果哈希保持不变。
+| Record | Value |
+| --- | --- |
+| Historical run directory | `final_validation_outputs/first10/run_ee2bd23f11d9aefa/` |
+| Run fingerprint | `ee2bd23f11d9aefa58d78458a38b93e8f50dfbfb8a07e1537a78851f46340ad1` |
+| Adapter source SHA-256 | `0de760a43530484f7297f26385bf9b62d6760699ef79f1002aea547f8dc8ed4b` |
+| Result CSV SHA-256 | `15559c135b790a4a0f77623cdb528687ee5a4af09b7a72dece018141f489991c` |
 
-## 清理与交付边界
+### Live run on 100 rows and comparison with the baseline
 
-- 已删除本次开发产生的失败 smoke 目录、过期验证目录、根目录误生成的 raw schema、`__pycache__` 和 editable-install 元数据。
-- 保留最终 10/100 行验证产物，因为它们是本报告的可复核证据；这些产物被 Git 忽略，不进入源码提交。
-- 保留旧版在基线前已经存在的 smoke 文件和输出，因为用户要求旧版原样保留。
-- 当前交付和真实验证平台为 macOS/POSIX、Python 3.12；Windows 不在本次已验证平台范围内。
-- 当前功能范围是本项目正在使用的 `rate`、`classify`、`extract`。GABRIEL 其他需要 embedding 的任务不在本次交付范围内，不能据此声称已验证。
+The result contained 100 rows and 27 columns. Column names, column order, ID order, source text and original star ratings all matched the previous version’s results for the first 100 reviews. The run used 30 batches in 30 distinct Codex threads. Of these, 29 succeeded on the first attempt and one succeeded on the second attempt through an automatic retry.
+
+| Output | Comparison with the previous version |
+| --- | --- |
+| Eight rating fields | All nonmissing ratings fell within 0–100. Across the eight fields, mean absolute differences ranged from 3.01 to 6.91 points, using only pairs with ratings in both versions. |
+| Ten classification fields | All values were valid booleans. Per-field agreement ranged from 91% to 100%. |
+| Six extraction and entity fields | All four fields with a fixed list of allowed values used valid values. Per-field agreement across all six fields ranged from 78% to 100%. |
+
+Exact agreement on every annotation was not an acceptance criterion. The observed differences were consistent with a model change and variation between inference runs. These 100 rows showed no structural, range, ID alignment or parsing errors.
+
+Resuming with the same settings took about 3.0 seconds. All 30 checkpoints recorded `cache_hits=1` and passed response SHA-256 checks. The final CSV had the same checksum.
+
+| Record | Value |
+| --- | --- |
+| Historical run directory | `final_validation_outputs/first100/run_1b808002340f9b57/` |
+| Run fingerprint | `1b808002340f9b575e1e4f7718ed19c9d55a913d81baa7c1a892ac4ffb7f7959` |
+| Result CSV SHA-256 | `58969fd38424a92fd770035cc105c9f929d31216cf40ea1d96604836c11dde2b` |
+
+### Validation artifacts and scope
+
+The original development workspace retained the final 10-row and 100-row outputs for verification. Git ignore rules excluded those files from the source commit. The workspace also retained the smoke-test files and outputs that predated the baseline. Cleanup removed failed smoke-test directories from this development cycle, obsolete validation directories, raw schemas generated at the repository root, `__pycache__` directories and editable-install metadata.
+
+The live runs covered macOS (POSIX) with Python 3.12. Windows remains unverified. The validated tasks were `rate`, `classify` and `extract`. Other GABRIEL tasks, including those requiring embeddings, were outside the scope of these tests.

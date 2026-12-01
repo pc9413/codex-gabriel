@@ -1,12 +1,14 @@
 # Codex GABRIEL
 
-用 ChatGPT 登录的 Codex CLI 给 CSV 文本评分（`rate`）、分类（`classify`）和抽取字段（`extract`）。GABRIEL 生成任务提示词，运行器通过 `codex exec` 把每个批次发送给所选模型，再将结果按输入 ID 合并为 CSV。整个流程需要联网，无需 OpenAI 开发者 API Key。
+**English** · [简体中文](README.zh-CN.md)
 
-这是由 pc9413 独立维护的运行器。当前运行器版本为 `1.0.0`，依赖固定到 GABRIEL `1.1.9` 的源码提交。[上游 GABRIEL](https://github.com/openai/GABRIEL) · [固定的上游版本](https://github.com/openai/GABRIEL/tree/56b42e084d0599fcb7c7739b668d0f9f89877b0b)
+Codex GABRIEL scores, classifies, and extracts information from text in a CSV file using your ChatGPT login. GABRIEL builds the prompts for `rate`, `classify`, and `extract`. The runner sends each batch to the selected model through `codex exec` and joins the results back to the input rows by ID. You need an internet connection and a Codex-enabled account. No OpenAI developer API key is required.
 
-## 安装
+pc9413 independently maintains this runner. Version `1.0.0` uses GABRIEL `1.1.9`, pinned to a specific upstream commit. [Upstream GABRIEL](https://github.com/openai/GABRIEL) · [Pinned source](https://github.com/openai/GABRIEL/tree/56b42e084d0599fcb7c7739b668d0f9f89877b0b)
 
-准备 Git、Python 3.11 或以上版本和可用的 Codex CLI。以下命令已在 macOS 和 Python 3.12 环境验证。
+## Install
+
+You need Git, Python 3.11 or later, and the Codex CLI. The commands below were tested on macOS with Python 3.12.
 
 ```bash
 git clone https://github.com/pc9413/codex-gabriel.git
@@ -15,9 +17,9 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
 
-## 用一条合成评论试跑
+## Try one synthetic review
 
-以下命令在仓库根目录执行。桌面会话提供 `CODEX_APP_RUNTIME_CLI_PATH` 时，命令使用桌面内置 CLI；在普通终端中会从 PATH 查找 `codex`。也可以把 `codex_bin` 设为已安装的 CLI 的绝对路径。
+Run the following commands from the repository root. If your desktop session sets `CODEX_APP_RUNTIME_CLI_PATH`, the first command selects the bundled CLI. Otherwise it uses `codex` from your `PATH`. You can also set `codex_bin` to the full path of your preferred Codex CLI.
 
 ```bash
 codex_bin="${CODEX_APP_RUNTIME_CLI_PATH:-codex}"
@@ -26,7 +28,7 @@ model="gpt-6.2-astra"
 .venv/bin/gabriel-codex doctor --codex-bin "$codex_bin" --model "$model"
 ```
 
-登录状态应显示 `Logged in using ChatGPT`。如需登录，运行 `"$codex_bin" login` 并选择 ChatGPT 账户。`doctor` 只检查登录状态、模型配置和 GABRIEL 版本。下面的 `run` 命令会实际使用 Codex 账户额度；模型名可换为该账户和 CLI 有权使用的型号。
+Look for `Logged in using ChatGPT`. If you need to sign in, run `"$codex_bin" login` and choose your ChatGPT account. The `doctor` command checks your login, model configuration, and GABRIEL version locally. The following `run` command sends live requests and uses your Codex allowance. Choose a model available to your account through the selected CLI.
 
 ```bash
 .venv/bin/gabriel-codex run \
@@ -37,20 +39,20 @@ model="gpt-6.2-astra"
   --row-limit 1 --chunk-size 1 --workers 1
 ```
 
-随附样例只有一条虚构的助听器评论，ID 为 `demo-1`。运行成功后，终端会打印最终 CSV 和清单的路径。使用这份配置的验证结果是 1 行、27 列。清单记录显式传给每个 Codex 批次的模型名；服务端可用性以实际请求为准。[合成样例](examples/reviews.csv) · [任务配置](configs/otc_hearing_aids.json) · [实跑记录](VALIDATION.md)
+The input contains one fictional hearing-aid review with ID `demo-1`. In the validation run, this configuration produced one row with 27 columns. On success, the CLI prints the paths to the results CSV and the run manifest. The manifest records the model name passed to each Codex batch. Only a live request confirms that the selected CLI and account can access that model. [Sample input](examples/reviews.csv) · [Task configuration](configs/otc_hearing_aids.json) · [Validation record](VALIDATION.md)
 
-## 在自己的数据上运行
+## Run on your own data
 
-将 `--input` 换为自己的 CSV，再按需调整 `--row-limit`（`0` 表示全部行）、`--chunk-size` 和 `--workers`。默认用 `review_id` 标识原始行，用 `full_text` 提供原文，并保留 `rating`。可通过 `--id-column`、`--text-column` 和 `--keep-columns` 改列名。输入文本会作为提示词的一部分发送给登录的 Codex 服务。
+Point `--input` to your CSV. Use `--row-limit` to select a pilot sample (`0` processes all rows), `--chunk-size` to set the batch size, and `--workers` to set concurrency. By default, the runner reads IDs from `review_id`, analyzes `full_text`, and keeps the `rating` column. Use `--id-column`, `--text-column`, and `--keep-columns` to specify your own column names. Your input text is sent to the Codex service as part of the prompt.
 
-当前版本有三项会影响结果复核的限制。
+Check these three things before using the results in an analysis.
 
-- **标识符。** CSV 读取时会做类型推断，纯数字 ID 的前导零可能丢失。含前导零的数据可先加固定文本前缀，再核对输出 ID 与输入逐行一致。
-- **空文本。** 缺失值可能被转换为文字 `nan` 并得到评分。运行前请检查原文列，排除空值和纯空白行。
-- **字段校验。** 部分缺字段或超出评分范围的回复可能写入结果并被缓存。请依据任务配置核查字段、允许的缺失值和评分范围，再使用统计结果。
+- **IDs.** CSV type inference can strip leading zeros from numeric IDs. If those zeros matter, add a text prefix before importing the CSV and check that the output IDs match the inputs row by row.
+- **Empty text.** A missing value can become the literal text `nan` and receive a score. Exclude missing or whitespace-only text before running the analysis.
+- **Field completeness and score ranges.** A response with missing fields or an out-of-range score can reach the results file and be cached. Check required fields, allowed missing values, and score ranges against your task configuration before computing statistics.
 
-默认开启断点续跑。模型、输入文件或任务配置变化会生成不同的运行目录。`results.csv` 保存合并结果，`run_manifest.json` 记录运行规格和校验值，任务子目录保存中间结果和批次回复。运行输出可能包含输入原文。
+The runner resumes from checkpoints by default. Changing the model, input file, or task configuration creates a separate run directory. Each directory contains the merged `results.csv` and a `run_manifest.json` with the run settings and file hashes. Task subdirectories hold intermediate results and batch responses. Outputs may contain the original input text.
 
-## 离线测试与许可
+## Offline tests and license
 
-在安装完成的虚拟环境中执行 `.venv/bin/python -m unittest discover -s tests`。测试使用模拟模型回复。项目采用 Apache License 2.0。[许可证](LICENSE) · [归属说明](NOTICE)
+In the installed environment, run `.venv/bin/python -m unittest discover -s tests`. The tests use simulated model responses. Codex GABRIEL is licensed under the Apache License 2.0. [License](LICENSE) · [Attribution](NOTICE)
