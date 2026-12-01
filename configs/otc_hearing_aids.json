@@ -1,0 +1,39 @@
+{
+  "rate": {
+    "attributes": {
+      "sound_quality": "How positively does the reviewer evaluate the sound quality, clarity, or amplification performance? 1-20 = very dissatisfied (e.g., distortion, feedback, insufficient volume); 21-40 = somewhat dissatisfied; 41-60 = mixed or neutral; 61-80 = somewhat satisfied; 81-100 = very satisfied. -1 = not discussed at all.",
+      "comfort_fit": "How positively does the reviewer evaluate physical comfort, fit in the ear, and wearing experience? 1-20 = very uncomfortable; 21-40 = somewhat uncomfortable; 41-60 = mixed or neutral; 61-80 = somewhat comfortable; 81-100 = very comfortable. -1 = not discussed at all.",
+      "ease_of_use": "How positively does the reviewer evaluate ease of setup, daily operation, app pairing, and settings adjustment? 1-20 = very difficult; 21-40 = somewhat difficult; 41-60 = mixed or neutral; 61-80 = somewhat easy; 81-100 = very easy. -1 = not discussed at all.",
+      "value_for_money": "How positively does the reviewer evaluate the price relative to quality received? 1-20 = terrible value; 21-40 = poor value; 41-60 = mixed or neutral; 61-80 = good value; 81-100 = excellent value. -1 = not discussed at all.",
+      "customer_service": "How positively does the reviewer evaluate customer support, warranty, or return/exchange process? 1-20 = very poor service; 21-40 = somewhat poor; 41-60 = mixed or neutral; 61-80 = somewhat good; 81-100 = excellent service. -1 = not discussed at all.",
+      "durability_reliability": "How positively does the reviewer evaluate device longevity, build quality, battery life, and reliability? 1-20 = very unreliable; 21-40 = somewhat unreliable; 41-60 = mixed or neutral; 61-80 = somewhat reliable; 81-100 = very reliable. -1 = not discussed at all.",
+      "comparison_to_prescription": "If the reviewer compares this OTC hearing aid to prescription/audiologist-fitted hearing aids, how favorably does the OTC device compare? 1-20 = far worse; 21-40 = somewhat worse; 41-60 = comparable; 61-80 = nearly as good; 81-100 = as good or better. -1 = no comparison made.",
+      "overall_satisfaction": "How satisfied does the reviewer appear overall? 1-20 = deeply dissatisfied; 21-40 = somewhat dissatisfied; 41-60 = mixed or neutral; 61-80 = somewhat satisfied; 81-100 = enthusiastically satisfied. -1 = cannot determine."
+    },
+    "rating_scale": "Use integer ratings from -1 to 100. Use the attribute-specific scale in each attribute definition. Use -1 only when the attribute is not discussed or cannot be determined."
+  },
+  "classify": {
+    "labels": {
+      "sound_complaint": "Review complains about poor sound quality, feedback, whistling, distortion, or insufficient amplification.",
+      "comfort_complaint": "Review complains about physical discomfort, poor fit, ear pain, or the device falling out.",
+      "durability_complaint": "Review reports the device stopped working, broke, or had battery/charging issues.",
+      "usability_complaint": "Review complains about difficulty setting up, pairing, using the app, or adjusting settings.",
+      "service_complaint": "Review complains about poor customer service, warranty issues, or return difficulties.",
+      "value_complaint": "Review feels the product was not worth the money, overpriced, or a waste.",
+      "life_changing_praise": "Review describes the hearing aid as life-changing, transformative, or emotionally impactful.",
+      "prescription_comparison": "Review explicitly compares this OTC device to prescription hearing aids.",
+      "gift_purchase": "Review indicates the hearing aid was purchased as a gift for someone else.",
+      "return_or_refund": "Review mentions returning the product or requesting a refund."
+    }
+  },
+  "extract": {
+    "fields": {
+      "mentioned_brand": "Brand name mentioned in the review. Return lowercase brand name, or not_mentioned.",
+      "hearing_loss_severity": "Severity described by reviewer. Return exactly one of mild, moderate, mild_to_moderate, severe, moderate_to_severe, not_mentioned.",
+      "prior_ha_experience": "Whether reviewer used hearing aids before. Return exactly one of yes, no, not_mentioned.",
+      "primary_use_case": "Primary use case. Return exactly one of conversation, television, phone_calls, music, work, general, not_mentioned.",
+      "who_is_user": "Primary user. Return exactly one of self, spouse, parent, grandparent, child, friend, other_family, other, not_mentioned."
+    },
+    "additional_instructions": "For this project, return one object named review. Use not_mentioned as the absence placeholder whenever a requested field is absent. Do not use unknown for enum-style fields."
+  }
+}

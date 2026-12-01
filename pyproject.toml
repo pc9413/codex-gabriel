@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gabriel-codex-runner"
+version = "1.0.0"
+description = "Codex-only runner for official OpenAI GABRIEL 1.1.9"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.11"
+dependencies = [
+  "openai-gabriel @ git+https://github.com/openai/GABRIEL.git@56b42e084d0599fcb7c7739b668d0f9f89877b0b",
+]
+
+[project.scripts]
+gabriel-codex = "gabriel_codex.cli:main"
+
+[project.urls]
+Repository = "https://github.com/pc9413/codex-gabriel"
+Issues = "https://github.com/pc9413/codex-gabriel/issues"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
