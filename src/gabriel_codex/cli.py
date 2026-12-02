@@ -1,24 +1,25 @@
-"""Command-line interface for the isolated GABRIEL 1.1.9 Codex runner."""
+"""Command-line interface for Codex GABRIEL."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
 import json
+import platform
 import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
 
+from . import __version__
 from .dispatcher import CodexDispatcher
 from .environment import (
     inspect_codex_runtime,
+    inspect_gabriel_installation,
     resolve_codex_model,
-    without_openai_api_environment,
 )
-from .manifest import RunManifest, acquire_run_lock
+from .manifest import RunManifest, acquire_run_lock, sha256_file
 from .pipeline import PipelineSettings, run_pipeline
-from .provenance import build_run_identity, inspect_gabriel_installation
 
 
 def _comma_list(value: str) -> tuple[str, ...]:
@@ -28,21 +29,26 @@ def _comma_list(value: str) -> tuple[str, ...]:
     return values
 
 
+def _optional_comma_list(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gabriel-codex",
-        description=(
-            "Run official GABRIEL 1.1.9 through Codex authenticated with ChatGPT; "
-            "direct OpenAI API authentication is blocked."
-        ),
+        description="Run official OpenAI GABRIEL through Codex authenticated with ChatGPT.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     doctor = subparsers.add_parser(
-        "doctor", help="verify GABRIEL pin, Codex model, and ChatGPT login"
+        "doctor", help="verify Codex CLI, ChatGPT login, model resolution, and GABRIEL"
     )
     doctor.add_argument("--model", help="explicit Codex model; otherwise use Codex config")
-    doctor.add_argument("--codex-bin", default="codex")
+    doctor.add_argument(
+        "--codex-bin",
+        default=None,
+        help="path to Codex CLI binary (auto-detected if omitted)",
+    )
 
     run = subparsers.add_parser("run", help="run rate/classify/extract on a CSV")
     run.add_argument("--input", required=True, type=Path)
@@ -50,13 +56,27 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--config", required=True, type=Path)
     run.add_argument("--text-column", default="full_text")
     run.add_argument("--id-column", default="review_id")
-    run.add_argument("--keep-columns", type=_comma_list, default=("rating",))
+    run.add_argument(
+        "--keep-columns",
+        type=_optional_comma_list,
+        default=(),
+        help="comma-separated extra columns from input CSV to preserve in results.csv",
+    )
     run.add_argument(
         "--tasks", type=_comma_list, default=("rate", "classify", "extract")
     )
     run.add_argument("--row-limit", type=int, default=0, help="0 means all rows")
     run.add_argument("--model", help="explicit Codex model; otherwise use Codex config")
-    run.add_argument("--codex-bin", default="codex")
+    run.add_argument(
+        "--codex-bin",
+        default=None,
+        help="path to Codex CLI binary (auto-detected if omitted)",
+    )
+    run.add_argument(
+        "--reasoning-effort",
+        default=None,
+        help="optional Codex reasoning effort override (e.g. low, medium, high)",
+    )
     run.add_argument("--chunk-size", type=int, default=10)
     run.add_argument("--workers", type=int, default=5)
     run.add_argument("--timeout-seconds", type=int, default=480)
@@ -65,12 +85,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--resume",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="reuse only fingerprint-matched GABRIEL and Codex checkpoints",
+        help="reuse completed Codex checkpoints in the output directory",
     )
     return parser
 
 
-def _inspect(model_arg: str | None, codex_bin: str):
+def _inspect(model_arg: str | None, codex_bin: str | None):
     model = resolve_codex_model(model_arg)
     codex_runtime = inspect_codex_runtime(codex_bin)
     gabriel_installation = inspect_gabriel_installation()
@@ -86,7 +106,6 @@ def _doctor(args: argparse.Namespace) -> int:
                 "model": asdict(model),
                 "codex": asdict(codex_runtime),
                 "gabriel": asdict(gabriel_installation),
-                "direct_openai_api": "blocked",
             },
             ensure_ascii=False,
             indent=2,
@@ -96,28 +115,44 @@ def _doctor(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if not args.input.exists():
+        raise FileNotFoundError(args.input)
+    if not args.config.exists():
+        raise FileNotFoundError(args.config)
+
     model, codex_runtime, gabriel_installation = _inspect(args.model, args.codex_bin)
-    identity = build_run_identity(
-        input_path=args.input,
-        config_path=args.config,
-        model=model,
-        codex_runtime=codex_runtime,
-        gabriel_installation=gabriel_installation,
-        tasks=list(args.tasks),
-        row_limit=args.row_limit,
-        chunk_size=args.chunk_size,
-        text_column=args.text_column,
-        id_column=args.id_column,
-        keep_columns=list(args.keep_columns),
-    )
-    with acquire_run_lock(args.output, identity["run_fingerprint"]):
-        manifest = RunManifest.start(args.output, identity)
+    config_sha256 = sha256_file(args.config)
+    input_sha256 = sha256_file(args.input)
+    run_info = {
+        "adapter_version": __version__,
+        "input": {"path": str(args.input.resolve()), "sha256": input_sha256},
+        "task_config": {"path": str(args.config.resolve()), "sha256": config_sha256},
+        "tasks": list(args.tasks),
+        "row_limit": args.row_limit,
+        "chunk_size": args.chunk_size,
+        "columns": {
+            "text": args.text_column,
+            "identifier": args.id_column,
+            "preserved": list(args.keep_columns),
+        },
+        "model": {
+            "requested": model.value,
+            "source": model.source,
+            "reasoning_effort": args.reasoning_effort,
+        },
+        "codex": asdict(codex_runtime),
+        "gabriel": asdict(gabriel_installation),
+        "python": {"version": platform.python_version()},
+    }
+
+    with acquire_run_lock(args.output):
+        manifest = RunManifest.start(args.output, run_info, resume=args.resume)
         try:
             dispatcher = CodexDispatcher(
                 model=model.value,
-                codex_version=codex_runtime.version,
-                cache_namespace=identity["run_fingerprint"],
-                codex_bin=args.codex_bin,
+                codex_bin=codex_runtime.codex_bin,
+                reasoning_effort=args.reasoning_effort,
+                cache_namespace=config_sha256[:16],
                 chunk_size=args.chunk_size,
                 workers=args.workers,
                 timeout_seconds=args.timeout_seconds,
@@ -126,7 +161,7 @@ def _run(args: argparse.Namespace) -> int:
             )
             settings = PipelineSettings(
                 input_path=args.input,
-                output_dir=manifest.run_dir,
+                output_dir=args.output,
                 config_path=args.config,
                 text_column=args.text_column,
                 id_column=args.id_column,
@@ -136,8 +171,7 @@ def _run(args: argparse.Namespace) -> int:
                 model=model.value,
                 resume=args.resume,
             )
-            with without_openai_api_environment():
-                result = asyncio.run(run_pipeline(settings, dispatcher))
+            result = asyncio.run(run_pipeline(settings, dispatcher))
             manifest.complete(
                 result_path=result.results_path,
                 row_count=result.row_count,
@@ -151,7 +185,7 @@ def _run(args: argparse.Namespace) -> int:
             json.dumps(
                 {
                     "status": "completed",
-                    "run_dir": str(manifest.run_dir.resolve()),
+                    "output_dir": str(args.output.resolve()),
                     "results": str(result.results_path.resolve()),
                     "manifest": str(manifest.path.resolve()),
                     "rows": result.row_count,

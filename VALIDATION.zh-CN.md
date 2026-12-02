@@ -2,7 +2,20 @@
 
 [English](VALIDATION.md) · **简体中文**
 
-以下记录来自独立发布前的两次验证。2026 年 12 月使用一条合成评论，7 月使用原开发环境中的研究数据。旧版标签、子模块和历史运行目录均指当时的原开发工作区。12 月验证使用的合成输入现收录在本仓库。[合成样例](examples/reviews.csv)
+## 2026-12-02 · v1.1.0 精简重构与通用 GABRIEL 验证
+
+在 `v1.1.0` 移除过度防御锁定、解锁零参数 `CodexDispatcher()`、补全 `--disable shell_tool` 与 `--reasoning-effort`、改为按条目的 `checkpoint.jsonl` 断点续跑并修复 CSV 前导零/空文本/空白符去重/负分误抹除/全 `unknown` 抽取报错后，基于 PyPI 官方 `openai-gabriel 1.1.9` 与桌面版 Codex CLI `0.171.0-alpha.13.2`（`--model gpt-6.2-astra --reasoning-effort low`）完成了以下验证：
+
+- **离线测试**：`unittest` 共 **27 项全部通过**（耗时 0.602s），覆盖环境探测、`CodexDispatcher`、官方 `gabriel.rate` / `gabriel.whatever` 集成、Pipeline 边界数据修复、清单锁以及 CLI 参数解析。
+- **`doctor` 检查**：确认返回 `status: ok`、ChatGPT 登录态正常、`codex-cli 0.171.0-alpha.13.2` 与 `openai-gabriel 1.1.9`。
+- **实时 CLI 端到端（`examples/reviews.csv`）**：`rate`、`classify`、`extract` 全部一次跑通并直接写入指定输出目录，`results.csv` 为 `1` 行 × `27` 列（保留 `review_id="demo-1"`，按配置 `missing_values: [-1]` 正确转为 `NaN`），`run_manifest.json` 状态为 `completed`。
+- **实时多行并发批次端到端（`chunk_size=2, workers=2`）**：验证 5 行合成 CSV（含 `00101`–`00105` 前导零 ID、空白变体重复行 `00103` 及空文本行 `00105`），产出 `(5, 27)` 的 `results.csv`，完整保留前导零 ID、`00103` 分类结果与 `00101` 一致、`00105` 跳过模型调用保留 `NaN`，各任务 `checkpoint.jsonl` 在并发写入下均逐行完整解析。
+- **无网沙箱续跑检查**：在断网沙箱下原样重跑上述单行与 5 行并发命令，均直接命中 `checkpoint.jsonl` 完成合并输出，零模型请求。
+- **实时 Python API 验证**：直接使用 `CodexDispatcher` 成功驱动 `gabriel.deidentify` 与 `gabriel.whatever`。
+
+---
+
+以下记录来自独立 `1.0.0` 发布前的两次验证。2026 年 12 月 1 日使用一条合成评论，7 月使用原开发环境中的研究数据。旧版标签、子模块和历史运行目录均指当时的原开发工作区。12 月验证使用的合成输入现收录在本仓库。[合成样例](examples/reviews.csv)
 
 ## 2026-12-01 · GPT-6.2-Astra 合成评论验证
 

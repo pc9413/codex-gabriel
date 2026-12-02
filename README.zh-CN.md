@@ -2,13 +2,16 @@
 
 [English](README.md) · **简体中文**
 
-用 ChatGPT 登录的 Codex CLI 给 CSV 文本评分（`rate`）、分类（`classify`）和抽取字段（`extract`）。GABRIEL 生成任务提示词，运行器通过 `codex exec` 把每个批次发送给所选模型，再将结果按输入 ID 合并为 CSV。整个流程需要联网，无需 OpenAI 开发者 API Key。
+Codex GABRIEL 通过你本地已用 ChatGPT 登录的 Codex CLI（`codex exec`）来运行官方 [OpenAI GABRIEL](https://github.com/openai/GABRIEL)，无需 OpenAI 开发者 API Key。项目提供两部分能力：
 
-这是由 pc9413 独立维护的运行器。当前运行器版本为 `1.0.0`，依赖固定到 GABRIEL `1.1.9` 的源码提交。[上游 GABRIEL](https://github.com/openai/GABRIEL) · [固定的上游版本](https://github.com/openai/GABRIEL/tree/56b42e084d0599fcb7c7739b668d0f9f89877b0b)
+1. **`CodexDispatcher`**：标准 GABRIEL `get_all_responses_fn` 适配器，可直接用于官方 GABRIEL 的各类纯文本任务（`rate`、`classify`、`extract`、`deidentify`、`rank`、`codify`、`paraphrase`、`compare`、`bucket`、`poll`、`whatever` 等）。
+2. **`gabriel-codex` CLI**：面向 CSV 的轻量命令行工具，支持 `rate`、`classify`、`extract` 三类任务、按条目断点续跑、自动重试与原子写盘。
+
+整个流程需要联网以及支持 Codex 的 ChatGPT 账户（启动 Codex 子进程时会自动剥离 `OPENAI_*` API 环境变量）。
 
 ## 安装
 
-准备 Git、Python 3.11 或以上版本和可用的 Codex CLI。以下命令已在 macOS 和 Python 3.12 环境验证。
+需要 Git、Python 3.11+ 和 Codex CLI。已在 macOS、Python 3.12 与 `openai-gabriel >= 1.1.9` 环境验证。
 
 ```bash
 git clone https://github.com/pc9413/codex-gabriel.git
@@ -17,42 +20,101 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e .
 ```
 
-## 用一条合成评论试跑
+## 在 Python / Notebook 中调用官方 GABRIEL 全家桶
 
-以下命令在仓库根目录执行。桌面会话提供 `CODEX_APP_RUNTIME_CLI_PATH` 时，命令使用桌面内置 CLI；在普通终端中会从 PATH 查找 `codex`。也可以把 `codex_bin` 设为已安装的 CLI 的绝对路径。
+实例化 `CodexDispatcher()`（默认自动读取 `~/.codex/config.toml` 中的模型并自动探测 Codex CLI），直接作为 `get_all_responses_fn` 传给任何纯文本 GABRIEL 函数：
 
-```bash
-codex_bin="${CODEX_APP_RUNTIME_CLI_PATH:-codex}"
-model="gpt-6.2-astra"
-"$codex_bin" login status
-.venv/bin/gabriel-codex doctor --codex-bin "$codex_bin" --model "$model"
+```python
+import asyncio
+import pandas as pd
+import gabriel
+from gabriel_codex import CodexDispatcher
+
+dispatcher = CodexDispatcher(
+    model="gpt-6.2-astra",      # 可选；不传则读取 ~/.codex/config.toml
+    reasoning_effort="low",     # 可选；推荐用于评分/分类等结构化任务
+    chunk_size=10,
+    workers=5,
+)
+
+df = pd.DataFrame([
+    {"review_id": "001", "text": "Clear sound and comfortable fit."},
+    {"review_id": "002", "text": "Battery died after two weeks."},
+])
+
+async def main():
+    rated = await gabriel.rate(
+        df,
+        column_name="text",
+        attributes={"sound_quality": "0-100 rating of sound quality."},
+        save_dir="outputs/rate_demo",
+        get_all_responses_fn=dispatcher,
+    )
+    deidentified = await gabriel.deidentify(
+        df,
+        column_name="text",
+        save_dir="outputs/deidentify_demo",
+        get_all_responses_fn=dispatcher,
+    )
+    return rated, deidentified
+
+asyncio.run(main())
 ```
 
-登录状态应显示 `Logged in using ChatGPT`。如需登录，运行 `"$codex_bin" login` 并选择 ChatGPT 账户。`doctor` 只检查登录状态、模型配置和 GABRIEL 版本。下面的 `run` 命令会实际使用 Codex 账户额度；模型名可换为该账户和 CLI 有权使用的型号。
+`CodexDispatcher` 会在 `codex exec` 时禁用 `shell_tool`、`plugins` 和 `apps`，校验结构化 JSON 输出，并将已完成的条目按 ID 写入 `<save_stem>_codex_raw/checkpoint.jsonl`——即使 GABRIEL 内部打乱了属性顺序或你中途调整了 `chunk_size`，断点续跑依然有效。
+
+## 用一条合成评论试跑 CLI
+
+先检查 Codex CLI、ChatGPT 登录状态、默认模型与 GABRIEL 安装情况：
+
+```bash
+.venv/bin/gabriel-codex doctor
+```
+
+如果本机同时装有多个 Codex CLI（例如 PATH 里是较旧的 Homebrew CLI，而桌面端内置了新版 CLI），可通过 `--codex-bin` 指定路径：
+
+```bash
+codex_bin="/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+.venv/bin/gabriel-codex doctor --codex-bin "$codex_bin" --model gpt-6.2-astra
+```
+
+运行随附的合成评论样例（[合成样例](examples/reviews.csv) · [任务配置](configs/otc_hearing_aids.json) · [实跑记录](VALIDATION.zh-CN.md)）：
 
 ```bash
 .venv/bin/gabriel-codex run \
   --input examples/reviews.csv \
   --output outputs/demo \
   --config configs/otc_hearing_aids.json \
-  --codex-bin "$codex_bin" --model "$model" \
+  --keep-columns rating \
+  --codex-bin "$codex_bin" \
+  --model gpt-6.2-astra \
+  --reasoning-effort low \
   --row-limit 1 --chunk-size 1 --workers 1
 ```
 
-随附样例只有一条虚构的助听器评论，ID 为 `demo-1`。运行成功后，终端会打印最终 CSV 和清单的路径。使用这份配置的验证结果是 1 行、27 列。清单记录显式传给每个 Codex 批次的模型名；服务端可用性以实际请求为准。[合成样例](examples/reviews.csv) · [任务配置](configs/otc_hearing_aids.json) · [实跑记录](VALIDATION.zh-CN.md)
+结果会直接输出到 `outputs/demo/results.csv`（样例配置为 1 行 × 27 列），同时生成 `outputs/demo/run_manifest.json` 与任务检查点。
 
-## 在自己的数据上运行
+## 在自己的 CSV 上运行 CLI
 
-将 `--input` 换为自己的 CSV，再按需调整 `--row-limit`（`0` 表示全部行）、`--chunk-size` 和 `--workers`。默认用 `review_id` 标识原始行，用 `full_text` 提供原文，并保留 `rating`。可通过 `--id-column`、`--text-column` 和 `--keep-columns` 改列名。输入文本会作为提示词的一部分发送给登录的 Codex 服务。
+将 `--input` 指向你的 CSV，`--output` 指向输出目录：
 
-当前版本有三项会影响结果复核的限制。
+- `--id-column`（默认 `review_id`）：以字符串读取（`dtype=str`），保留 `00123` 等前导零。
+- `--text-column`（默认 `full_text`）：空值或纯空白行会跳过模型调用，结果保留 `NA`（不会把 `NaN` 当成文本 `"nan"` 送去打分）。
+- `--keep-columns`（默认为空）：逗号分隔的需保留原表列名；传 `""` 表示不额外保留列。
+- `--tasks`（默认 `rate,classify,extract`）：可任选其中一项或多项。
+- `--reasoning-effort`：可选推理档位覆盖（如 `low`、`medium`、`high`）。
+- `--row-limit`：`0` 表示全部行。
+- 任务配置中的 `rate.missing_values`：可选数值哨兵列表（如 `[-1]`），仅当配置了该字段时才将对应数值转为 `NA`；未配置时负数评分会原样保留。
+- `--resume` / `--no-resume`：默认开启断点续跑；若同一输出目录已存在不同任务配置的历史记录，会阻止混跑（可用 `--no-resume` 强制覆盖或换新输出目录）。
 
-- **标识符。** CSV 读取时会做类型推断，纯数字 ID 的前导零可能丢失。含前导零的数据可先加固定文本前缀，再核对输出 ID 与输入逐行一致。
-- **空文本。** 缺失值可能被转换为文字 `nan` 并得到评分。运行前请检查原文列，排除空值和纯空白行。
-- **字段校验。** 部分缺字段或超出评分范围的回复可能写入结果并被缓存。请依据任务配置核查字段、允许的缺失值和评分范围，再使用统计结果。
+## 适用范围与限制
 
-默认开启断点续跑。模型、输入文件或任务配置变化会生成不同的运行目录。`results.csv` 保存合并结果，`run_manifest.json` 记录运行规格和校验值，任务子目录保存中间结果和批次回复。运行输出可能包含输入原文。
+`CodexDispatcher` 仅支持 **`n=1` 的纯文本 GABRIEL 任务**。若传入 `prompt_images`、`prompt_audio`、`prompt_pdfs`、`web_search=True`、自定义 `tools` 或 `n != 1`，会直接抛出 `NotImplementedError`；依赖 embedding 接口的 GABRIEL 功能不在 Codex CLI 支持范围内。
 
 ## 离线测试与许可
 
-在安装完成的虚拟环境中执行 `.venv/bin/python -m unittest discover -s tests`。测试使用模拟模型回复。项目采用 Apache License 2.0。[许可证](LICENSE) · [归属说明](NOTICE)
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+项目采用 Apache License 2.0。[许可证](LICENSE) · [归属说明](NOTICE)

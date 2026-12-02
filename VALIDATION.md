@@ -2,7 +2,20 @@
 
 **English** · [简体中文](VALIDATION.zh-CN.md)
 
-Two rounds of testing preceded the standalone release. The December run used one synthetic English review, which is included here. The July runs used research data in the original development workspace. The historical Git tags, submodule and run directories below refer to that workspace. [Synthetic review](examples/reviews.csv)
+## 2026-12-02 · v1.1.0 Refactor & Universal GABRIEL Verification
+
+Following the v1.1.0 cleanup (removing strict provenance/commit locks, enabling zero-arg `CodexDispatcher()`, adding `--disable shell_tool` and `--reasoning-effort`, switching to per-identifier `checkpoint.jsonl` resume, and fixing CSV ID/blank-text/whitespace-dedup/negative-score/all-NA extract bugs), the runner was verified against PyPI `openai-gabriel 1.1.9` and desktop Codex CLI `0.171.0-alpha.13.2` (`--model gpt-6.2-astra`, `--reasoning-effort low`):
+
+- **Offline suite**: All **27 `unittest` tests** passed in 0.602s (covering environment resolution, `CodexDispatcher`, GABRIEL `rate` & `whatever` integration, pipeline edge cases, manifest locking, and CLI parsing).
+- **`doctor` command**: Verified `status: ok`, ChatGPT login, `codex-cli 0.171.0-alpha.13.2`, and `openai-gabriel 1.1.9`.
+- **Live CLI E2E (`examples/reviews.csv`)**: `rate`, `classify`, and `extract` completed directly into the target output directory, producing `results.csv` (`1` row × `27` columns, `review_id="demo-1"`, `-1` sentinels masked to `NaN` via `missing_values`, `status="completed"` in `run_manifest.json`).
+- **Live concurrent multi-row batch E2E (`chunk_size=2, workers=2`)**: Verified a 5-row synthetic CSV containing leading-zero IDs (`00101`–`00105`), a whitespace-variant duplicate (`00103`), and a blank-text row (`00105`), producing `(5, 27)` `results.csv` with all leading-zero IDs preserved, `00103` classified identically to `00101`, `00105` skipped and left `NaN`, and all `checkpoint.jsonl` files cleanly written across concurrent workers.
+- **Offline resume check**: Re-running both the single-row and 5-row CLI commands inside a network-disabled sandbox reused all `checkpoint.jsonl` caches with zero Codex API calls.
+- **Live Python API check**: Verified `gabriel.deidentify` and `gabriel.whatever` end-to-end via `CodexDispatcher`.
+
+---
+
+Two rounds of testing preceded the initial `1.0.0` release. The December 1 run used one synthetic English review, which is included here. The July runs used research data in the original development workspace. The historical Git tags, submodule and run directories below refer to that workspace. [Synthetic review](examples/reviews.csv)
 
 ## 2026-12-01 · Synthetic review with GPT-6.2-Astra
 

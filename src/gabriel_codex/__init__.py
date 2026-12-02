@@ -1,6 +1,12 @@
-"""Codex-only execution adapter for OpenAI GABRIEL 1.1.9."""
+"""Codex execution adapter for official OpenAI GABRIEL."""
 
 from .dispatcher import CodexDispatcher
+from .environment import inspect_codex_runtime, resolve_codex_bin, resolve_codex_model
 
-__all__ = ["CodexDispatcher"]
-__version__ = "1.0.0"
+__all__ = [
+    "CodexDispatcher",
+    "inspect_codex_runtime",
+    "resolve_codex_bin",
+    "resolve_codex_model",
+]
+__version__ = "1.1.0"

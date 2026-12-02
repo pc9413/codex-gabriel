@@ -13,8 +13,10 @@ from gabriel_codex.pipeline import PipelineSettings, _write_csv_atomic, run_pipe
 
 
 class DeterministicDispatcher:
-    def __init__(self) -> None:
+    def __init__(self, *, all_unknown_extract: bool = False, negative_rate: Optional[int] = None) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.all_unknown_extract = all_unknown_extract
+        self.negative_rate = negative_rate
 
     async def __call__(
         self,
@@ -38,12 +40,14 @@ class DeterministicDispatcher:
         rows = []
         for identifier, prompt in zip(identifiers or [], prompts):
             if "sentiment_score" in prompt:
-                response = {"sentiment_score": 80}
+                score = self.negative_rate if self.negative_rate is not None else 80
+                response = {"sentiment_score": score}
             elif "is_positive" in prompt:
                 response = {"is_positive": True}
             elif "mentioned_topic" in prompt:
-                response = {"review": {"mentioned_topic": "hearing"}}
-            else:  # pragma: no cover - makes an unexpected prompt obvious
+                val = "unknown" if self.all_unknown_extract else "hearing"
+                response = {"review": {"mentioned_topic": val}}
+            else:
                 raise AssertionError(f"Unknown prompt: {prompt[:200]}")
             rows.append(
                 {
@@ -73,34 +77,66 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result_path.read_text(encoding="utf-8"), "old-result\n")
             self.assertFalse(result_path.with_suffix(".csv.tmp").exists())
 
-    async def test_official_rate_classify_extract_pipeline_preserves_rows(self) -> None:
+    async def test_preserves_leading_zero_ids_skips_blank_texts_and_handles_whitespace_dupes(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             input_path = root / "input.csv"
             config_path = root / "task.json"
-            output_dir = root / "run"
-            pd.DataFrame(
-                [
-                    {"review_id": "r1", "rating": 5, "full_text": "Excellent hearing aid."},
-                    {"review_id": "r2", "rating": 2, "full_text": "Hard to use."},
-                ]
-            ).to_csv(input_path, index=False)
+            output_dir = root / "out"
+            input_path.write_text(
+                "review_id,full_text\n"
+                "00123,Great sound\n"
+                "00124,Great   sound\n"
+                "00125,\n"
+                "00126,   \n",
+                encoding="utf-8",
+            )
             config_path.write_text(
                 json.dumps(
                     {
-                        "rate": {
-                            "attributes": {"sentiment_score": "Overall sentiment from 0 to 100."},
-                            "rating_scale": "Use an integer from 0 to 100.",
-                        },
-                        "classify": {
-                            "labels": {"is_positive": "The review is clearly positive."}
-                        },
-                        "extract": {
-                            "fields": {"mentioned_topic": "Return a short topic or not_mentioned."},
-                            "additional_instructions": "Return one review object.",
-                        },
+                        "rate": {"attributes": {"sentiment_score": "Sentiment 0-100."}},
+                        "classify": {"labels": {"is_positive": "Review is positive."}},
+                        "extract": {"fields": {"mentioned_topic": "Topic or unknown."}},
                     }
                 ),
+                encoding="utf-8",
+            )
+            dispatcher = DeterministicDispatcher(all_unknown_extract=True)
+            settings = PipelineSettings(
+                input_path=input_path,
+                output_dir=output_dir,
+                config_path=config_path,
+                text_column="full_text",
+                id_column="review_id",
+                keep_columns=(),
+                tasks=("rate", "classify", "extract"),
+                row_limit=0,
+                model="gpt-6.2-astra",
+                resume=False,
+            )
+
+            result = await run_pipeline(settings, dispatcher)
+            saved = pd.read_csv(result.results_path, dtype={"review_id": str})
+
+        self.assertEqual(saved["review_id"].tolist(), ["00123", "00124", "00125", "00126"])
+        # Blank rows must NOT be sent to dispatcher: rate(2), classify(1 unique collapsed), extract(2)
+        self.assertEqual([len(c["prompts"]) for c in dispatcher.calls], [2, 1, 2])
+        self.assertEqual(saved.loc[0, "is_positive"], True)
+        self.assertEqual(saved.loc[1, "is_positive"], True)
+        self.assertTrue(pd.isna(saved.loc[2, "sentiment_score"]))
+        self.assertTrue(pd.isna(saved.loc[3, "is_positive"]))
+        # Extract all-unknown -> all NA in row, must succeed!
+        self.assertTrue(saved["mentioned_topic"].isna().all())
+
+    async def test_all_blank_texts_skips_dispatcher_and_writes_na_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            input_path = root / "input.csv"
+            config_path = root / "task.json"
+            output_dir = root / "out"
+            input_path.write_text("review_id,full_text\n001,\n002,   \n", encoding="utf-8")
+            config_path.write_text(
+                json.dumps({"rate": {"attributes": {"sentiment_score": "Score"}}}),
                 encoding="utf-8",
             )
             dispatcher = DeterministicDispatcher()
@@ -110,63 +146,84 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 config_path=config_path,
                 text_column="full_text",
                 id_column="review_id",
-                keep_columns=("rating",),
-                tasks=("rate", "classify", "extract"),
+                keep_columns=(),
+                tasks=("rate",),
                 row_limit=0,
-                model="gpt-5.6-luna",
-                resume=False,
+                model="gpt-6.2-astra",
             )
-
             result = await run_pipeline(settings, dispatcher)
+            saved = pd.read_csv(result.results_path, dtype={"review_id": str})
 
-            saved = pd.read_csv(result.results_path)
+        self.assertEqual(len(dispatcher.calls), 0)
+        self.assertEqual(saved["review_id"].tolist(), ["001", "002"])
+        self.assertIn("sentiment_score", saved.columns)
+        self.assertTrue(saved["sentiment_score"].isna().all())
 
-        self.assertEqual(saved["review_id"].tolist(), ["r1", "r2"])
-        self.assertEqual(saved["sentiment_score"].tolist(), [80, 80])
-        self.assertEqual(saved["is_positive"].tolist(), [True, True])
-        self.assertEqual(saved["mentioned_topic"].tolist(), ["hearing", "hearing"])
-        self.assertEqual(len(dispatcher.calls), 3)
-        self.assertTrue(all(call["model"] == "gpt-5.6-luna" for call in dispatcher.calls))
-
-    async def test_same_spec_renders_identical_prompts_when_resuming(self) -> None:
+    async def test_negative_scores_preserved_unless_missing_values_configured(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             input_path = root / "input.csv"
             config_path = root / "task.json"
-            output_dir = root / "run"
-            pd.DataFrame(
-                [{"review_id": "r1", "full_text": "A sufficiently detailed review for testing."}]
-            ).to_csv(input_path, index=False)
+            pd.DataFrame([{"review_id": "r1", "full_text": "Neutral"}]).to_csv(input_path, index=False)
+
             config_path.write_text(
-                json.dumps(
-                    {
-                        "rate": {
-                            "attributes": {"sentiment_score": "Overall sentiment from 0 to 100."},
-                            "rating_scale": "Use an integer from 0 to 100.",
-                        }
-                    }
-                ),
+                json.dumps({"rate": {"attributes": {"sentiment_score": "Score -5 to +5"}}}),
                 encoding="utf-8",
             )
-            dispatcher = DeterministicDispatcher()
-            initial = PipelineSettings(
+            s1 = PipelineSettings(
                 input_path=input_path,
-                output_dir=output_dir,
+                output_dir=root / "out1",
                 config_path=config_path,
                 text_column="full_text",
                 id_column="review_id",
                 keep_columns=(),
                 tasks=("rate",),
                 row_limit=0,
-                model="gpt-5.6-luna",
-                resume=False,
+                model="gpt-6.2-astra",
             )
-            resumed = PipelineSettings(**{**initial.__dict__, "resume": True})
+            res1 = await run_pipeline(s1, DeterministicDispatcher(negative_rate=-3))
+            df1 = pd.read_csv(res1.results_path)
+            self.assertEqual(df1.loc[0, "sentiment_score"], -3)
 
-            await run_pipeline(initial, dispatcher)
-            await run_pipeline(resumed, dispatcher)
+            config_path.write_text(
+                json.dumps(
+                    {
+                        "rate": {
+                            "attributes": {"sentiment_score": "Score 0-100 or -1"},
+                            "missing_values": [-1],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            s2 = PipelineSettings(
+                input_path=input_path,
+                output_dir=root / "out2",
+                config_path=config_path,
+                text_column="full_text",
+                id_column="review_id",
+                keep_columns=(),
+                tasks=("rate",),
+                row_limit=0,
+                model="gpt-6.2-astra",
+            )
+            res2 = await run_pipeline(s2, DeterministicDispatcher(negative_rate=-1))
+            df2 = pd.read_csv(res2.results_path)
+            self.assertTrue(pd.isna(df2.loc[0, "sentiment_score"]))
 
-        self.assertEqual(dispatcher.calls[0]["prompts"], dispatcher.calls[1]["prompts"])
+    def test_truly_missing_id_in_task_output_raises(self) -> None:
+        from gabriel_codex.pipeline import _merge_columns
+
+        with self.assertRaisesRegex(RuntimeError, "missing identifier"):
+            _merge_columns(
+                pd.DataFrame([{"review_id": "r1"}, {"review_id": "r2"}]),
+                pd.DataFrame([{"review_id": "r1", "sentiment_score": 80}]),
+                id_column="review_id",
+                columns=["sentiment_score"],
+                expected_ids={"r1", "r2"},
+                task_name="rate",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

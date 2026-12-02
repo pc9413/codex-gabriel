@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gabriel-codex-runner"
-version = "1.0.0"
-description = "Codex-only runner for official OpenAI GABRIEL 1.1.9"
+version = "1.1.0"
+description = "Run official OpenAI GABRIEL through ChatGPT-authenticated Codex CLI"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
 dependencies = [
-  "openai-gabriel @ git+https://github.com/openai/GABRIEL.git@56b42e084d0599fcb7c7739b668d0f9f89877b0b",
+  "openai-gabriel>=1.1.9",
 ]
 
 [project.scripts]

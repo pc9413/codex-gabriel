@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -16,29 +16,34 @@ from typing import Any, Callable, Optional
 
 import pandas as pd
 
-from .environment import sanitized_environment
-from .provenance import sha256_file
+from .environment import (
+    MACOS_DESKTOP_CODEX_BIN,
+    resolve_codex_bin,
+    resolve_codex_model,
+    sanitized_environment,
+)
 
 
-_CACHE_PROTOCOL = "gabriel-codex-dispatch-v1"
+_RESULT_COLUMNS = [
+    "Identifier",
+    "Response",
+    "Successful",
+    "Error Log",
+    "Model",
+    "Dispatch",
+    "JSON Mode Requested",
+]
+
+_NON_RETRYABLE_MARKERS = (
+    "model_not_in_accessible_catalog",
+    "not logged in",
+    "unauthorized",
+    "invalid_api_key",
+)
 
 
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _sha256_text(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _is_sha256(value: Any) -> bool:
-    if not isinstance(value, str) or len(value) != 64:
-        return False
-    try:
-        int(value, 16)
-    except ValueError:
-        return False
-    return True
+class _FatalCodexError(RuntimeError):
+    """Error that will not succeed on retry (bad binary, auth, or model access)."""
 
 
 def _stop_process(process: subprocess.Popen[str]) -> None:
@@ -158,9 +163,10 @@ def _build_batch_prompt(
     )
 
 
-def _parse_events(stdout: str) -> tuple[Optional[str], Optional[dict[str, Any]]]:
+def _parse_events(stdout: str) -> tuple[Optional[str], Optional[dict[str, Any]], list[str]]:
     thread_id: Optional[str] = None
     usage: Optional[dict[str, Any]] = None
+    errors: list[str] = []
     for line in stdout.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -169,37 +175,58 @@ def _parse_events(stdout: str) -> tuple[Optional[str], Optional[dict[str, Any]]]
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if event.get("type") == "thread.started":
+        event_type = event.get("type")
+        if event_type == "thread.started":
             thread_id = event.get("thread_id")
-        elif event.get("type") == "turn.completed":
+        elif event_type == "turn.completed":
             candidate = event.get("usage")
             if isinstance(candidate, dict):
                 usage = candidate
-    return thread_id, usage
+        elif event_type == "error":
+            message = event.get("message")
+            if isinstance(message, str) and message.strip():
+                errors.append(message.strip())
+        elif event_type == "turn.failed":
+            error_obj = event.get("error")
+            if isinstance(error_obj, dict):
+                message = error_obj.get("message")
+                if isinstance(message, str) and message.strip():
+                    errors.append(message.strip())
+    return thread_id, usage, errors
 
 
 def _write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    try:
+        temporary.write_text(
+            json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _write_csv_atomic(frame: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    try:
+        frame.to_csv(temporary, index=False)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 class CodexDispatcher:
-    """Callable adapter accepted by GABRIEL's public task wrappers.
-
-    Every invocation passes an explicit model to ``codex exec`` and removes API
-    credentials from the child environment. Resume files are keyed by the full
-    prompt batch, model, Codex version, and dispatcher protocol.
-    """
+    """Callable adapter implementing GABRIEL's ``get_all_responses_fn`` protocol."""
 
     def __init__(
         self,
+        model: Optional[str] = None,
         *,
-        model: str,
-        codex_version: str,
+        codex_bin: Optional[str] = None,
+        reasoning_effort: Optional[str] = None,
         cache_namespace: Optional[str] = None,
-        codex_bin: str = "codex",
         chunk_size: int = 10,
         workers: int = 5,
         timeout_seconds: int = 480,
@@ -210,18 +237,21 @@ class CodexDispatcher:
         ] = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if not model.strip():
-            raise ValueError("Codex model must be resolved before creating the dispatcher.")
         if chunk_size < 1 or workers < 1:
             raise ValueError("chunk_size and workers must both be at least 1.")
         if timeout_seconds < 1:
             raise ValueError("timeout_seconds must be at least 1.")
         if max_retries < 0:
             raise ValueError("max_retries must be zero or greater.")
-        self.model = model.strip()
-        self.codex_version = codex_version.strip()
-        self.cache_namespace = cache_namespace.strip() if cache_namespace else None
-        self.codex_bin = codex_bin
+        if reasoning_effort is not None and not reasoning_effort.strip():
+            raise ValueError("reasoning_effort must be a non-empty string when provided.")
+
+        self.model = resolve_codex_model(model).value
+        self.codex_bin = resolve_codex_bin(codex_bin)
+        self.reasoning_effort = reasoning_effort.strip() if reasoning_effort else None
+        self.cache_namespace = (
+            cache_namespace.strip() if cache_namespace and cache_namespace.strip() else None
+        )
         self.chunk_size = chunk_size
         self.workers = workers
         self.timeout_seconds = timeout_seconds
@@ -229,21 +259,6 @@ class CodexDispatcher:
         self.resume = resume
         self._command_runner = command_runner
         self._sleep = sleep
-
-    def _cache_key(
-        self, identifiers: list[str], prompts: list[str], *, json_mode: bool
-    ) -> str:
-        payload = {
-            "protocol": _CACHE_PROTOCOL,
-            "model": self.model,
-            "codex_version": self.codex_version,
-            "cache_namespace": self.cache_namespace,
-            "identifiers": identifiers,
-            "json_mode": json_mode,
-        }
-        if self.cache_namespace is None:
-            payload["prompts"] = prompts
-        return _sha256_text(_canonical_json(payload))
 
     @staticmethod
     def _validate_batch(
@@ -266,6 +281,8 @@ class CodexDispatcher:
             if identifier in responses:
                 raise ValueError(f"Codex returned duplicate identifier: {identifier}")
             response = item.get("response")
+            if response is None:
+                raise ValueError(f"Codex returned null response for identifier: {identifier}")
             response_text = (
                 response
                 if isinstance(response, str)
@@ -285,6 +302,101 @@ class CodexDispatcher:
             )
         return responses
 
+    def _load_checkpoint(
+        self,
+        checkpoint_path: Path,
+        *,
+        json_mode: bool,
+        reasoning_effort: Optional[str],
+    ) -> dict[str, str]:
+        if not checkpoint_path.exists():
+            return {}
+        cached: dict[str, str] = {}
+        try:
+            lines = checkpoint_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return {}
+        for line in lines:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            if (
+                record.get("model") != self.model
+                or record.get("json_mode") is not json_mode
+                or record.get("reasoning_effort") != reasoning_effort
+                or record.get("cache_namespace") != self.cache_namespace
+            ):
+                continue
+            identifier = record.get("identifier")
+            response = record.get("response")
+            if not isinstance(identifier, str) or not isinstance(response, str):
+                continue
+            if json_mode:
+                try:
+                    json.loads(response)
+                except ValueError:
+                    continue
+            cached[identifier] = response
+        return cached
+
+    def _append_checkpoint(
+        self,
+        checkpoint_path: Path,
+        lock: threading.Lock,
+        responses: dict[str, str],
+        *,
+        json_mode: bool,
+        reasoning_effort: Optional[str],
+    ) -> None:
+        lines = [
+            json.dumps(
+                {
+                    "identifier": identifier,
+                    "response": response,
+                    "model": self.model,
+                    "json_mode": json_mode,
+                    "reasoning_effort": reasoning_effort,
+                    "cache_namespace": self.cache_namespace,
+                },
+                ensure_ascii=False,
+            )
+            for identifier, response in responses.items()
+        ]
+        if not lines:
+            return
+        with lock:
+            checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+            with checkpoint_path.open("a", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+                handle.flush()
+
+    def _format_failure(
+        self,
+        returncode: int,
+        stderr: str,
+        event_errors: list[str],
+    ) -> tuple[str, bool]:
+        parts = [part for part in (event_errors[-1] if event_errors else "", (stderr or "").strip()) if part]
+        detail = " | ".join(dict.fromkeys(parts))[-2000:]
+        lowered = detail.lower()
+        is_fatal = any(marker in lowered for marker in _NON_RETRYABLE_MARKERS)
+        hint = ""
+        if (
+            "model_not_in_accessible_catalog" in lowered
+            and sys.platform == "darwin"
+            and os.access(MACOS_DESKTOP_CODEX_BIN, os.X_OK)
+            and Path(self.codex_bin).expanduser() != MACOS_DESKTOP_CODEX_BIN
+        ):
+            hint = f" Hint: try --codex-bin {MACOS_DESKTOP_CODEX_BIN}."
+        message = f"codex exec exited {returncode}: {detail}{hint}"
+        return message, is_fatal
+
     def _run_chunk(
         self,
         *,
@@ -292,89 +404,21 @@ class CodexDispatcher:
         identifiers: list[str],
         prompts: list[str],
         raw_dir: Path,
+        checkpoint_path: Path,
+        checkpoint_lock: threading.Lock,
         json_mode: bool,
+        reasoning_effort: Optional[str],
         cancel_event: threading.Event,
     ) -> dict[str, str]:
         if cancel_event.is_set():
             raise RuntimeError("Codex dispatch was cancelled.")
-        cache_key = self._cache_key(identifiers, prompts, json_mode=json_mode)
-        stem = raw_dir / f"chunk_{chunk_index:05d}_{cache_key[:16]}"
-        output_path = stem.with_suffix(".json")
+
+        stem = raw_dir / f"chunk_{chunk_index:05d}"
+        output_path = stem.with_suffix(".output.json")
         schema_path = stem.with_suffix(".schema.json")
-        metadata_path = stem.with_suffix(".meta.json")
         prompt = _build_batch_prompt(identifiers, prompts, json_mode=json_mode)
-        prompt_sha256 = _sha256_text(prompt)
 
-        if self.resume and output_path.exists():
-            expected_metadata = {
-                "cache_key": cache_key,
-                "cache_namespace": self.cache_namespace,
-                "protocol": _CACHE_PROTOCOL,
-                "model": self.model,
-                "codex_version": self.codex_version,
-                "identifiers": identifiers,
-                "json_mode": json_mode,
-            }
-            try:
-                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-                required_metadata_keys = {
-                    "cache_hits",
-                    "prompt_sha256",
-                    "thread_id",
-                    "usage",
-                    "attempt",
-                    "duration_seconds",
-                }
-                metadata_matches = (
-                    isinstance(metadata, dict)
-                    and all(
-                        metadata.get(key) == value
-                        for key, value in expected_metadata.items()
-                    )
-                    and required_metadata_keys.issubset(metadata)
-                    and _is_sha256(metadata.get("prompt_sha256"))
-                    and _is_sha256(metadata.get("output_sha256"))
-                    and metadata["output_sha256"] == sha256_file(output_path)
-                    and type(metadata.get("cache_hits")) is int
-                    and metadata["cache_hits"] >= 0
-                    and type(metadata.get("attempt")) is int
-                    and metadata["attempt"] >= 1
-                    and isinstance(metadata.get("duration_seconds"), (int, float))
-                    and not isinstance(metadata["duration_seconds"], bool)
-                    and metadata["duration_seconds"] >= 0
-                    and (
-                        metadata.get("thread_id") is None
-                        or isinstance(metadata["thread_id"], str)
-                    )
-                    and (
-                        metadata.get("usage") is None
-                        or isinstance(metadata["usage"], dict)
-                    )
-                )
-                if not metadata_matches:
-                    raise ValueError("Codex checkpoint metadata does not match this run.")
-                responses = self._validate_batch(
-                    output_path.read_text(encoding="utf-8"),
-                    identifiers,
-                    json_mode=json_mode,
-                )
-            except (OSError, ValueError, UnicodeError):
-                output_path.unlink(missing_ok=True)
-                metadata_path.unlink(missing_ok=True)
-            else:
-                metadata.update(
-                    {
-                        "cache_hits": metadata["cache_hits"] + 1,
-                        "last_resume_prompt_sha256": prompt_sha256,
-                        "resume_prompt_hash_match": metadata["prompt_sha256"]
-                        == prompt_sha256,
-                    }
-                )
-                _write_json(metadata_path, metadata)
-                return responses
-
-        schema = _batch_schema(len(identifiers))
-        _write_json(schema_path, schema)
+        _write_json(schema_path, _batch_schema(len(identifiers)))
         command = [
             self.codex_bin,
             "exec",
@@ -388,87 +432,96 @@ class CodexDispatcher:
             "plugins",
             "--disable",
             "apps",
+            "--disable",
+            "shell_tool",
             "--model",
             self.model,
-            "--json",
-            "--output-schema",
-            str(schema_path),
-            "--output-last-message",
-            str(output_path),
-            "-",
         ]
+        if reasoning_effort:
+            command.extend(["-c", f"model_reasoning_effort={json.dumps(reasoning_effort)}"])
+        command.extend(
+            [
+                "--json",
+                "--output-schema",
+                str(schema_path),
+                "--output-last-message",
+                str(output_path),
+                "-",
+            ]
+        )
 
         last_error: Optional[Exception] = None
-        for attempt in range(self.max_retries + 1):
-            started = time.time()
-            try:
-                command_arguments = {
-                    "input": prompt,
-                    "timeout": self.timeout_seconds,
-                    "cwd": tempfile.gettempdir(),
-                    "env": sanitized_environment(),
-                }
-                if self._command_runner is None:
-                    completed = _run_cancellable_command(
-                        command,
-                        cancel_event=cancel_event,
-                        **command_arguments,
-                    )
-                else:
-                    completed = self._command_runner(
-                        command,
-                        text=True,
-                        capture_output=True,
-                        **command_arguments,
-                    )
-                if completed.returncode != 0:
-                    raise RuntimeError(
-                        f"codex exec exited {completed.returncode}: {(completed.stderr or '')[-2000:]}"
-                    )
-                if not output_path.exists():
-                    raise RuntimeError("codex exec did not write --output-last-message.")
-                raw_text = output_path.read_text(encoding="utf-8")
-                responses = self._validate_batch(
-                    raw_text, identifiers, json_mode=json_mode
-                )
-                thread_id, usage = _parse_events(completed.stdout or "")
-                _write_json(
-                    metadata_path,
-                    {
-                        "cache_key": cache_key,
-                        "cache_namespace": self.cache_namespace,
-                        "cache_hits": 0,
-                        "protocol": _CACHE_PROTOCOL,
-                        "model": self.model,
-                        "codex_version": self.codex_version,
-                        "identifiers": identifiers,
-                        "prompt_sha256": prompt_sha256,
-                        "output_sha256": sha256_file(output_path),
-                        "json_mode": json_mode,
-                        "thread_id": thread_id,
-                        "usage": usage,
-                        "attempt": attempt + 1,
-                        "duration_seconds": round(time.time() - started, 6),
-                    },
-                )
-                return responses
-            except Exception as exc:  # noqa: BLE001 - converted to bounded retry
-                last_error = exc
-                if output_path.exists():
-                    output_path.unlink()
-                if cancel_event.is_set():
-                    raise RuntimeError("Codex dispatch was cancelled.") from exc
-                if attempt < self.max_retries:
-                    delay = min(5 * (attempt + 1), 30)
-                    if self._sleep is time.sleep:
-                        if cancel_event.wait(delay):
-                            raise RuntimeError("Codex dispatch was cancelled.") from exc
-                    else:
-                        self._sleep(delay)
+        try:
+            for attempt in range(self.max_retries + 1):
+                try:
+                    command_arguments = {
+                        "input": prompt,
+                        "timeout": self.timeout_seconds,
+                        "cwd": tempfile.gettempdir(),
+                        "env": sanitized_environment(),
+                    }
+                    try:
+                        if self._command_runner is None:
+                            completed = _run_cancellable_command(
+                                command,
+                                cancel_event=cancel_event,
+                                **command_arguments,
+                            )
+                        else:
+                            completed = self._command_runner(
+                                command,
+                                text=True,
+                                capture_output=True,
+                                **command_arguments,
+                            )
+                    except FileNotFoundError as exc:
+                        raise _FatalCodexError(
+                            f"Codex CLI executable not found: {self.codex_bin}"
+                        ) from exc
 
-        raise RuntimeError(
-            f"Codex chunk {chunk_index} failed after {self.max_retries + 1} attempts: {last_error}"
-        )
+                    _, _, event_errors = _parse_events(completed.stdout or "")
+                    if completed.returncode != 0:
+                        message, is_fatal = self._format_failure(
+                            completed.returncode, completed.stderr or "", event_errors
+                        )
+                        if is_fatal:
+                            raise _FatalCodexError(message)
+                        raise RuntimeError(message)
+                    if not output_path.exists():
+                        raise RuntimeError("codex exec did not write --output-last-message.")
+                    raw_text = output_path.read_text(encoding="utf-8")
+                    responses = self._validate_batch(
+                        raw_text, identifiers, json_mode=json_mode
+                    )
+                    self._append_checkpoint(
+                        checkpoint_path,
+                        checkpoint_lock,
+                        responses,
+                        json_mode=json_mode,
+                        reasoning_effort=reasoning_effort,
+                    )
+                    return responses
+                except _FatalCodexError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - converted to bounded retry
+                    last_error = exc
+                    output_path.unlink(missing_ok=True)
+                    if cancel_event.is_set():
+                        raise RuntimeError("Codex dispatch was cancelled.") from exc
+                    if attempt < self.max_retries:
+                        delay = min(5 * (attempt + 1), 30)
+                        if self._sleep is time.sleep:
+                            if cancel_event.wait(delay):
+                                raise RuntimeError("Codex dispatch was cancelled.") from exc
+                        else:
+                            self._sleep(delay)
+
+            raise RuntimeError(
+                f"Codex chunk {chunk_index} failed after {self.max_retries + 1} attempts: {last_error}"
+            )
+        finally:
+            output_path.unlink(missing_ok=True)
+            schema_path.unlink(missing_ok=True)
 
     async def __call__(
         self,
@@ -477,8 +530,28 @@ class CodexDispatcher:
         *,
         save_path: str = "responses.csv",
         json_mode: bool = False,
+        reset_files: bool = False,
+        reasoning_effort: Optional[str] = None,
+        n: int = 1,
+        prompt_images: Optional[dict[str, Any]] = None,
+        prompt_audio: Optional[dict[str, Any]] = None,
+        prompt_pdfs: Optional[dict[str, Any]] = None,
+        web_search: Optional[bool] = None,
+        tools: Optional[list[Any]] = None,
         **_: Any,
     ) -> pd.DataFrame:
+        if n != 1:
+            raise NotImplementedError("CodexDispatcher only supports n=1 per prompt.")
+        if prompt_images or prompt_audio or prompt_pdfs:
+            raise NotImplementedError(
+                "CodexDispatcher only supports text tasks; image, audio, and PDF inputs are not supported."
+            )
+        if web_search:
+            raise NotImplementedError("CodexDispatcher does not support web_search=True.")
+        if tools:
+            raise NotImplementedError("CodexDispatcher does not support custom tools.")
+        json_mode = bool(json_mode)
+
         raw_identifiers = range(len(prompts)) if identifiers is None else identifiers
         ids = [str(value) for value in raw_identifiers]
         if len(ids) != len(prompts):
@@ -486,57 +559,85 @@ class CodexDispatcher:
         if len(set(ids)) != len(ids):
             raise ValueError("identifiers must be unique.")
 
+        effective_reasoning_effort = (
+            reasoning_effort.strip()
+            if isinstance(reasoning_effort, str) and reasoning_effort.strip()
+            else None
+        ) or self.reasoning_effort
+
         save_file = Path(save_path).expanduser().resolve()
         save_file.parent.mkdir(parents=True, exist_ok=True)
-        raw_stem = save_file.with_suffix("")
-        raw_dir = raw_stem.parent / f"{raw_stem.name}_codex_raw"
+        raw_dir = save_file.parent / f"{save_file.stem}_codex_raw"
         raw_dir.mkdir(parents=True, exist_ok=True)
+        checkpoint_path = raw_dir / "checkpoint.jsonl"
 
-        chunks = [
-            (ids[start : start + self.chunk_size], prompts[start : start + self.chunk_size])
-            for start in range(0, len(prompts), self.chunk_size)
+        if reset_files:
+            checkpoint_path.unlink(missing_ok=True)
+            responses: dict[str, str] = {}
+        elif self.resume:
+            responses = self._load_checkpoint(
+                checkpoint_path,
+                json_mode=json_mode,
+                reasoning_effort=effective_reasoning_effort,
+            )
+        else:
+            responses = {}
+
+        pending = [
+            (identifier, prompt)
+            for identifier, prompt in zip(ids, prompts)
+            if identifier not in responses
         ]
-        semaphore = asyncio.Semaphore(self.workers)
+        if pending:
+            chunks = [
+                pending[start : start + self.chunk_size]
+                for start in range(0, len(pending), self.chunk_size)
+            ]
+            semaphore = asyncio.Semaphore(self.workers)
+            checkpoint_lock = threading.Lock()
 
-        async def run_one(
-            index: int, chunk_ids: list[str], chunk_prompts: list[str]
-        ) -> dict[str, str]:
-            async with semaphore:
-                cancel_event = threading.Event()
-                thread_task = asyncio.create_task(
-                    asyncio.to_thread(
-                        self._run_chunk,
-                        chunk_index=index,
-                        identifiers=chunk_ids,
-                        prompts=chunk_prompts,
-                        raw_dir=raw_dir,
-                        json_mode=json_mode,
-                        cancel_event=cancel_event,
+            async def run_one(
+                index: int, chunk_items: list[tuple[str, str]]
+            ) -> dict[str, str]:
+                chunk_ids = [identifier for identifier, _ in chunk_items]
+                chunk_prompts = [prompt for _, prompt in chunk_items]
+                async with semaphore:
+                    cancel_event = threading.Event()
+                    thread_task = asyncio.create_task(
+                        asyncio.to_thread(
+                            self._run_chunk,
+                            chunk_index=index,
+                            identifiers=chunk_ids,
+                            prompts=chunk_prompts,
+                            raw_dir=raw_dir,
+                            checkpoint_path=checkpoint_path,
+                            checkpoint_lock=checkpoint_lock,
+                            json_mode=json_mode,
+                            reasoning_effort=effective_reasoning_effort,
+                            cancel_event=cancel_event,
+                        )
                     )
-                )
-                try:
-                    return await asyncio.shield(thread_task)
-                except asyncio.CancelledError:
-                    cancel_event.set()
-                    await asyncio.gather(thread_task, return_exceptions=True)
-                    raise
+                    try:
+                        return await asyncio.shield(thread_task)
+                    except asyncio.CancelledError:
+                        cancel_event.set()
+                        await asyncio.gather(thread_task, return_exceptions=True)
+                        raise
 
-        tasks = [
-            asyncio.create_task(run_one(index, chunk_ids, chunk_prompts))
-            for index, (chunk_ids, chunk_prompts) in enumerate(chunks, start=1)
-        ]
-        try:
-            chunk_results = await asyncio.gather(*tasks)
-        except BaseException:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            raise
-        responses = {
-            identifier: response
-            for chunk_result in chunk_results
-            for identifier, response in chunk_result.items()
-        }
+            tasks = [
+                asyncio.create_task(run_one(index, chunk_items))
+                for index, chunk_items in enumerate(chunks, start=1)
+            ]
+            try:
+                chunk_results = await asyncio.gather(*tasks)
+            except BaseException:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            for chunk_result in chunk_results:
+                responses.update(chunk_result)
+
         rows = [
             {
                 "Identifier": identifier,
@@ -549,6 +650,6 @@ class CodexDispatcher:
             }
             for identifier in ids
         ]
-        result = pd.DataFrame(rows)
-        result.to_csv(save_file, index=False)
+        result = pd.DataFrame(rows, columns=_RESULT_COLUMNS)
+        _write_csv_atomic(result, save_file)
         return result

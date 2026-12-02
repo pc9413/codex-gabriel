@@ -10,7 +10,8 @@
       "comparison_to_prescription": "If the reviewer compares this OTC hearing aid to prescription/audiologist-fitted hearing aids, how favorably does the OTC device compare? 1-20 = far worse; 21-40 = somewhat worse; 41-60 = comparable; 61-80 = nearly as good; 81-100 = as good or better. -1 = no comparison made.",
       "overall_satisfaction": "How satisfied does the reviewer appear overall? 1-20 = deeply dissatisfied; 21-40 = somewhat dissatisfied; 41-60 = mixed or neutral; 61-80 = somewhat satisfied; 81-100 = enthusiastically satisfied. -1 = cannot determine."
     },
-    "rating_scale": "Use integer ratings from -1 to 100. Use the attribute-specific scale in each attribute definition. Use -1 only when the attribute is not discussed or cannot be determined."
+    "rating_scale": "Use integer ratings from -1 to 100. Use the attribute-specific scale in each attribute definition. Use -1 only when the attribute is not discussed or cannot be determined.",
+    "missing_values": [-1]
   },
   "classify": {
     "labels": {
